@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       accept_quality:
-        description: Publish although the route-quality check found regressions, for this reason
+        description: Publish although the route-quality check refused it, for this reason
         type: string
       code_ref:
         description: Branch or tag of the code to build with
@@ -87,13 +87,13 @@ jobs:
           if [ -n "$ACCEPT_QUALITY" ]; then args=(--accept-quality "$ACCEPT_QUALITY"); fi
           routing/refresh.sh "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/refresh.log" | grep --line-buffered -E '^(==>|!!)'
 
-      - name: Show why it was refused
-        if: failure()
+      - name: Show the checks
+        if: always()
         run: |
           cd "$CODE"
           tail -n 5 "$RUNNER_TEMP/refresh.log" || true
-          grep -hE '^(FAILED|ERROR)|Tests .*(passed|failed)|[0-9]+ (passed|failed)' routing/build/*-next/{regression,integration}.log || true
-          for report in routing/build/*-next/quality.log; do
+          grep -hE '^(FAILED|ERROR)|Tests .*(passed|failed)|[0-9]+ (passed|failed)' routing/build/*/{regression,integration}.log || true
+          for report in routing/build/*/quality.log; do
             echo "== $report"
             tail -n 80 "$report" || true
           done
