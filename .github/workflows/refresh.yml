@@ -1,0 +1,108 @@
+name: Refresh the routing graph
+
+on:
+  schedule:
+    - cron: "23 20 * * 6"
+  workflow_dispatch:
+    inputs:
+      accept_quality:
+        description: Publish although the route-quality check found regressions, for this reason
+        type: string
+      code_ref:
+        description: Branch or tag of the code to build with
+        type: string
+        default: master
+
+permissions:
+  contents: write
+
+concurrency: refresh-graph
+
+env:
+  CODE: ${{ github.workspace }}/../code
+  GH_TOKEN: ${{ github.token }}
+  GRAPH_REPO: ${{ github.repository }}
+
+# The code is private and these logs are public, so steps that run it print only its own progress lines.
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get the build code
+        env:
+          CODE_DEPLOY_KEY: ${{ secrets.CODE_DEPLOY_KEY }}
+          CODE_REF: ${{ inputs.code_ref || 'master' }}
+        run: |
+          install -m 700 -d ~/.ssh
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          install -m 600 /dev/null ~/.ssh/id_ed25519
+          printf '%s\n' "$CODE_DEPLOY_KEY" > ~/.ssh/id_ed25519
+          git clone --quiet --depth 1 --branch "$CODE_REF" git@github.com:roandegraaf/naviscoot.git "$CODE"
+          rm ~/.ssh/id_ed25519
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install tools and free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+          pipx install uv
+          (cd "$CODE/api" && npm ci --silent)
+          (cd "$CODE/data" && uv sync --quiet)
+          df -h /
+
+      - name: Serve the current release to compare with
+        run: |
+          gh release download --dir "$RUNNER_TEMP/current" --pattern 'nl*' --pattern SHA256SUMS
+          (cd "$RUNNER_TEMP/current" && sha256sum --quiet -c SHA256SUMS)
+          cd "$CODE"
+          port=8002
+          for unit in nl nl-snorfiets nl-speed_pedelec; do
+            mkdir -p "routing/build/$unit"
+            for asset in "$RUNNER_TEMP/current/$unit".*; do
+              file="${asset##*/}"
+              mv "$asset" "routing/build/$unit/${file#"$unit".}"
+            done
+            OUT="routing/build/$unit" NAME="naviscoot-valhalla${unit#nl}" PORT=$port THREADS=2 routing/serve.sh start
+            port=$((port + 2))
+          done
+
+      - name: Build and check the new graph
+        env:
+          ACCEPT_QUALITY: ${{ inputs.accept_quality }}
+          CONCURRENCY: 4
+          THREADS: 2
+        run: |
+          cd "$CODE"
+          args=()
+          if [ -n "$ACCEPT_QUALITY" ]; then args=(--accept-quality "$ACCEPT_QUALITY"); fi
+          routing/refresh.sh "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/refresh.log" | grep --line-buffered -E '^(==>|!!)'
+
+      - name: Show why it was refused
+        if: failure()
+        run: |
+          cd "$CODE"
+          tail -n 5 "$RUNNER_TEMP/refresh.log" || true
+          grep -hE '^(FAILED|ERROR)|Tests .*(passed|failed)|[0-9]+ (passed|failed)' routing/build/*-next/{regression,integration}.log || true
+          for report in routing/build/*-next/quality.log; do
+            echo "== $report"
+            tail -n 80 "$report" || true
+          done
+          df -h /
+
+      - name: Publish
+        run: |
+          tag="graph-$(date -u +%Y%m%d-%H%M)"
+          (cd "$CODE" && routing/publish-graph.sh "$tag" > "$RUNNER_TEMP/publish.log" 2>&1) || { tail -n 5 "$RUNNER_TEMP/publish.log"; exit 1; }
+          sources="$(sed -nE 's/^==> refresh done: (OSM [^,]+, NDW [^;]+);.*/\1/p' "$RUNNER_TEMP/refresh.log")"
+          [ -f RELEASES.md ] || printf '# Releases built by the weekly workflow\n\n| Release | Built from |\n|---|---|\n' > RELEASES.md
+          echo "| [$tag](../../releases/tag/$tag) | $sources |" >> RELEASES.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add RELEASES.md
+          git commit --quiet -m "List $tag"
+          git push --quiet

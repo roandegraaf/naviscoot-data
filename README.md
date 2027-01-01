@@ -3,7 +3,9 @@
 The routing data behind the Naviscoot app: which roads and paths a bromfiets, a snorfiets and a speed pedelec may use
 in the Netherlands, fused from OpenStreetMap and NDW traffic-sign data, plus the Valhalla 3.9.1 graph built from it.
 
-This repository holds no code. The data is in its [releases](../../releases).
+The data is in this repository's [releases](../../releases). A workflow builds a new one every week from the latest
+OpenStreetMap and NDW data and publishes it once its route checks pass; [RELEASES.md](RELEASES.md) lists the data each
+of those was built from. The build code itself is not public.
 
 ## Licence
 
