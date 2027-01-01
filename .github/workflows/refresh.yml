@@ -18,6 +18,11 @@ permissions:
 
 concurrency: refresh-graph
 
+# GitHub's default shell has no pipefail, so a refused graph piped through grep would count as a success.
+defaults:
+  run:
+    shell: bash
+
 env:
   CODE: ${{ github.workspace }}/../code
   GH_TOKEN: ${{ github.token }}
@@ -96,9 +101,10 @@ jobs:
 
       - name: Publish
         run: |
+          sources="$(sed -nE 's/^==> refresh done: (OSM [^,]+, NDW [^;]+);.*/\1/p' "$RUNNER_TEMP/refresh.log")"
+          [ -n "$sources" ] || { echo "the refresh didn't finish; nothing to publish"; exit 1; }
           tag="graph-$(date -u +%Y%m%d-%H%M)"
           (cd "$CODE" && routing/publish-graph.sh "$tag" > "$RUNNER_TEMP/publish.log" 2>&1) || { tail -n 5 "$RUNNER_TEMP/publish.log"; exit 1; }
-          sources="$(sed -nE 's/^==> refresh done: (OSM [^,]+, NDW [^;]+);.*/\1/p' "$RUNNER_TEMP/refresh.log")"
           [ -f RELEASES.md ] || printf '# Releases built by the weekly workflow\n\n| Release | Built from |\n|---|---|\n' > RELEASES.md
           echo "| [$tag](../../releases/tag/$tag) | $sources |" >> RELEASES.md
           git config user.name "github-actions[bot]"
